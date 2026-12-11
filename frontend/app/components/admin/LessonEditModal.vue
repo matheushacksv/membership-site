@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Loader2, Paperclip, Upload, Trash2, FileText, FolderOpen, Video, ListChecks, BarChart3 } from 'lucide-vue-next'
-import type { AdminQuizQuestion, AttachmentItem, LessonItem } from '~/composables/useAdmin'
+import type { AdminQuizQuestion, AttachmentItem, LessonItem, WebAppItem } from '~/composables/useAdmin'
 
-const props = defineProps<{ open: boolean; lessonId: number | null }>()
+const props = defineProps<{ open: boolean; lessonId: number | null; courseId?: number | string | null }>()
 const emit = defineEmits<{ close: []; saved: [lesson: LessonItem] }>()
 
 const admin = useAdmin()
@@ -31,6 +31,17 @@ const form = reactive({
   is_published: true,
 })
 
+const webapps = ref<WebAppItem[]>([])
+const webappId = ref<number | null>(null)
+const webappHash = ref('')
+const hadWebapp = ref(false)
+const selectedWebapp = computed(() => webapps.value.find((a) => a.id === webappId.value) ?? null)
+const webappCourseMismatch = computed(() => {
+  const a = selectedWebapp.value
+  if (!a || a.course_id == null || props.courseId == null) return false
+  return Number(a.course_id) !== Number(props.courseId)
+})
+
 const loadAttachments = async (id: number) => {
   try {
     attachments.value = await admin.listAttachments(id)
@@ -56,6 +67,14 @@ watch(
       form.time_limit_min = Math.round((l.time_limit_seconds || 0) / 60)
       form.duration_min = Math.round((l.duration_seconds || 0) / 60)
       form.is_published = l.is_published
+      webappId.value = l.webapp_id ?? null
+      webappHash.value = l.webapp_hash ? `#${l.webapp_hash}` : ''
+      hadWebapp.value = l.webapp_id != null
+      try {
+        webapps.value = await admin.listWebApps()
+      } catch {
+        webapps.value = []
+      }
       questions.value = form.kind === 'quiz' ? await admin.getLessonQuiz(id) : []
       await loadAttachments(id)
     } catch (e: any) {
@@ -159,6 +178,9 @@ const save = async () => {
       time_limit_seconds: Math.max(0, Math.round(form.time_limit_min || 0)) * 60,
       duration_seconds: Math.max(0, Math.round(form.duration_min || 0)) * 60,
       is_published: form.is_published,
+      ...(webappId.value != null
+        ? { webapp_id: webappId.value, webapp_hash: webappHash.value }
+        : { clear_webapp: true }),
     })
     // Perguntas vão num PUT separado; o backend valida (≥2 opções, gabarito no range)
     // e devolve 422 → cai no catch e vira toast.
@@ -294,6 +316,38 @@ const save = async () => {
           <span class="text-neutral-600">min (0 = sem tempo; ao esgotar vira tentativa falha)</span>
         </label>
         <AdminQuizEditor v-model="questions" />
+      </div>
+
+      <div class="pt-2 border-t border-white/5 space-y-3">
+        <label class="block text-xs font-bold uppercase tracking-wider text-neutral-400">App embutido</label>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <select
+            v-model="webappId"
+            class="w-full px-4 py-2.5 bg-white/5 border border-white/10 rounded-lg text-sm text-white focus:border-orange-500/50 focus:outline-none"
+          >
+            <option :value="null" class="bg-black">Nenhum</option>
+            <option v-for="a in webapps" :key="a.id" :value="a.id" class="bg-black">
+              {{ a.name }} ({{ a.slug }})
+            </option>
+          </select>
+          <div>
+            <input
+              v-model="webappHash"
+              type="text"
+              :disabled="webappId == null"
+              aria-label="Tela inicial"
+              placeholder="#exercicio-1"
+              class="w-full px-4 py-2.5 bg-white/5 border border-white/10 rounded-lg text-sm text-white focus:border-orange-500/50 focus:outline-none disabled:opacity-40"
+            >
+            <p class="text-[11px] text-neutral-500 mt-1">Tela inicial (vazio = tela inicial do app)</p>
+          </div>
+        </div>
+        <p
+          v-if="webappCourseMismatch"
+          class="text-xs text-yellow-300 bg-yellow-500/10 border border-yellow-500/30 rounded-lg px-3 py-2"
+        >
+          Alunos deste curso não têm acesso a esse app: ele está vinculado a outro curso.
+        </p>
       </div>
 
       <div class="pt-2 border-t border-white/5">

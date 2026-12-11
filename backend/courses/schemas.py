@@ -38,6 +38,12 @@ class LessonAttachmentOut(Schema):
             return str(f)
 
 
+class LessonWebAppOut(Schema):
+    slug: str
+    name: str
+    url: str  # relativo: o front completa com a origem da API
+
+
 class LessonOut(Schema):
     id: int
     name: str
@@ -53,10 +59,26 @@ class LessonOut(Schema):
     is_published: bool = False
     attachments: list[LessonAttachmentOut] = []
     completed: bool = False
+    webapp_id: int | None = None
+    webapp_hash: str = ''
+    webapp: LessonWebAppOut | None = None
 
     @staticmethod
     def resolve_completed(obj) -> bool:
         return getattr(obj, '_completed_for_user', False)
+
+    @staticmethod
+    def resolve_webapp(obj):
+        app = obj.webapp
+        if app is None:
+            return None
+        # Inativo some pro aluno; a staff continua vendo (mesma regra de webapps.services.can_use).
+        if not app.is_active and not getattr(obj, '_viewer_is_staff', False):
+            return None
+        url = f'/apps/{app.slug}/'
+        if obj.webapp_hash:
+            url += f'#{obj.webapp_hash}'
+        return {'slug': app.slug, 'name': app.name, 'url': url}
 
 
 class LessonIn(Schema):
@@ -72,6 +94,8 @@ class LessonIn(Schema):
     time_limit_seconds: int = 0
     order: int = 0
     is_published: bool = False
+    webapp_id: int | None = None
+    webapp_hash: str = ''
 
     @model_validator(mode='after')
     def at_least_one_content(self) -> Self:
@@ -95,6 +119,9 @@ class LessonUpdateIn(Schema):
     time_limit_seconds: int | None = None
     order: int | None = None
     is_published: bool | None = None
+    webapp_id: int | None = None
+    clear_webapp: bool = False  # webapp_id=None é ambíguo (não mexer x tirar o app)
+    webapp_hash: str | None = None
 
 
 class LessonAttachmentIn(Schema):

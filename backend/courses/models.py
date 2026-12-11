@@ -76,6 +76,10 @@ class Lesson(models.Model):
     time_limit_seconds = models.PositiveIntegerField(default=0, help_text='Exercício: tempo em segundos. 0 = sem tempo')
     order = models.IntegerField(default=0)
     is_published = models.BooleanField(default=False)
+    webapp = models.ForeignKey(
+        'webapps.WebApp', null=True, blank=True, on_delete=models.SET_NULL, related_name='lessons'
+    )
+    webapp_hash = models.CharField(max_length=120, blank=True, default='')  # sem '#'; vazio = tela inicial
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -5,6 +5,7 @@ from urllib.parse import quote
 from django.conf import settings
 from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect
 from django.utils.html import escape
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 from webapps.models import WebApp, WebAppFile
 from webapps.services import can_use, user_from_cookies
@@ -24,6 +25,7 @@ border-radius:8px;font-weight:700;font-size:12px;letter-spacing:.05em;text-trans
     return HttpResponse(html, status=status, content_type='text/html; charset=utf-8')
 
 
+@xframe_options_sameorigin
 def serve_webapp(request, slug: str, path: str = ''):
     if request.method not in ('GET', 'HEAD'):
         return HttpResponseNotAllowed(['GET', 'HEAD'])

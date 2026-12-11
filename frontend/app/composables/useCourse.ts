@@ -5,6 +5,12 @@ export interface LessonAttachment {
   size_bytes: number
 }
 
+export interface LessonWebApp {
+  slug: string
+  name: string
+  url: string // relativo (/apps/<slug>/#hash): completar com a origem da API
+}
+
 export interface Lesson {
   id: number
   name: string
@@ -18,6 +24,7 @@ export interface Lesson {
   order: number
   attachments: LessonAttachment[]
   completed: boolean
+  webapp?: LessonWebApp | null
 }
 
 export interface Module {

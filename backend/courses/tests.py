@@ -618,3 +618,94 @@ class CourseDurationTests(TestCase):
         self.assertIsNone(courses[0].duration_seconds)  # Sum sobre vazio → NULL → front esconde
 
 
+
+
+class LessonWebAppTests(TestCase):
+    """Aula com app embutido: admin grava (normaliza '#'), aluno recebe url relativa."""
+
+    def setUp(self):
+        from webapps.models import WebApp
+        from .api import course_detail, create_lesson, get_lesson, update_lesson
+        from .schemas import LessonIn, LessonUpdateIn
+
+        self.fn = SimpleNamespace(
+            course_detail=course_detail, create=create_lesson, get=get_lesson, update=update_lesson,
+            In=LessonIn, UpIn=LessonUpdateIn,
+        )
+        self.staff = SimpleNamespace(auth=SimpleNamespace(is_staff=True))
+        User = get_user_model()
+        self.user = User.objects.create_user(email='al@test.com', password='x')
+        self.course = Course.objects.create(name='C', category=Course.Category.SALES, is_active=True)
+        self.module = Module.objects.create(course=self.course, name='M', order=0, is_published=True)
+        CourseEnrollment.objects.create(user=self.user, course=self.course, is_active=True)
+        self.app = WebApp.objects.create(slug='kit', name='Kit')
+
+    def _student_webapp(self):
+        from .schemas import CourseDetailOut
+        res = self.fn.course_detail(SimpleNamespace(auth=self.user), self.course.id)
+        out = CourseDetailOut.from_orm(res.value)
+        return out.modules[0].lessons[0].webapp
+
+    def test_admin_cria_atualiza_e_limpa(self):
+        res = self.fn.create(self.staff, self.fn.In(
+            module_id=self.module.id, name='A', content='x', is_published=True,
+            webapp_id=self.app.id, webapp_hash='#exercicio-2',
+        ))
+        self.assertEqual(res.status_code, 201)
+        lesson = Lesson.objects.get(id=res.value.id)
+        self.assertEqual((lesson.webapp_id, lesson.webapp_hash), (self.app.id, 'exercicio-2'))
+
+        res = self.fn.update(self.staff, lesson.id, self.fn.UpIn(webapp_hash='#tela-3'))
+        self.assertEqual(res.status_code, 200)
+        lesson.refresh_from_db()
+        self.assertEqual((lesson.webapp_id, lesson.webapp_hash), (self.app.id, 'tela-3'))
+
+        res = self.fn.update(self.staff, lesson.id, self.fn.UpIn(name='B'))  # não mexe
+        lesson.refresh_from_db()
+        self.assertEqual((lesson.webapp_id, lesson.webapp_hash), (self.app.id, 'tela-3'))
+
+        res = self.fn.update(self.staff, lesson.id, self.fn.UpIn(clear_webapp=True))
+        lesson.refresh_from_db()
+        self.assertEqual((lesson.webapp_id, lesson.webapp_hash), (None, ''))
+
+    def test_app_inexistente_400(self):
+        res = self.fn.create(self.staff, self.fn.In(module_id=self.module.id, name='A', webapp_id=9999))
+        self.assertEqual(res.status_code, 400)
+        lesson = Lesson.objects.create(module=self.module, name='A', order=0)
+        res = self.fn.update(self.staff, lesson.id, self.fn.UpIn(webapp_id=9999))
+        self.assertEqual(res.status_code, 400)
+
+    def test_admin_ve_app_inativo(self):
+        self.app.is_active = False
+        self.app.save()
+        lesson = Lesson.objects.create(module=self.module, name='A', order=0, webapp=self.app)
+        out = self.fn.get(self.staff, lesson.id)
+        from .schemas import LessonOut
+        data = LessonOut.from_orm(out)
+        self.assertEqual(data.webapp_id, self.app.id)
+        self.assertEqual(data.webapp.slug, 'kit')
+
+    def test_aluno_recebe_url(self):
+        Lesson.objects.create(
+            module=self.module, name='A', order=0, content='x', is_published=True,
+            webapp=self.app, webapp_hash='exercicio-2',
+        )
+        w = self._student_webapp()
+        self.assertEqual((w.slug, w.name, w.url), ('kit', 'Kit', '/apps/kit/#exercicio-2'))
+
+    def test_url_sem_hash(self):
+        Lesson.objects.create(module=self.module, name='A', order=0, content='x', is_published=True, webapp=self.app)
+        self.assertEqual(self._student_webapp().url, '/apps/kit/')
+
+    def test_app_inativo_some_pro_aluno(self):
+        Lesson.objects.create(module=self.module, name='A', order=0, content='x', is_published=True, webapp=self.app)
+        self.app.is_active = False
+        self.app.save()
+        self.assertIsNone(self._student_webapp())
+
+    def test_copy_module_copia_app(self):
+        src = Lesson.objects.create(module=self.module, name='A', order=0, webapp=self.app, webapp_hash='h')
+        other = Course.objects.create(name='D', category=Course.Category.SALES)
+        res = copy_module(self.staff, self.module.id, CopyModuleIn(course_id=other.id))
+        new = Module.objects.get(id=res.value.id).lessons.get()
+        self.assertEqual((new.webapp_id, new.webapp_hash), (src.webapp_id, 'h'))

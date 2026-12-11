@@ -23,6 +23,7 @@ from ninja_jwt.tokens import RefreshToken
 
 from core.utils.errors import Error
 from core.utils.permissions import staff_required
+from webapps.models import WebApp
 from enrollments.models import CourseEnrollment, LessonProgress
 from enrollments.services import expiry_from_days
 
@@ -109,6 +110,15 @@ def _enqueue_panda_duration(lesson) -> None:
         async_task('integrations.tasks.fetch_lesson_duration', lesson.id)
     except Exception:  # noqa: BLE001
         logger.exception('Falha ao enfileirar duração do vídeo Panda')
+
+
+def _normalize_webapp_hash(value: str | None) -> str:
+    return (value or '').strip().lstrip('#').strip()[:120]
+
+
+def _staff_lesson(lesson: Lesson) -> Lesson:
+    lesson._viewer_is_staff = True
+    return lesson
 
 
 def _assert_enrolled_or_403(request, lesson: Lesson):
@@ -215,7 +225,7 @@ def course_detail(request, course_id: int):
                 .prefetch_related(
                     Prefetch(
                         'lessons',
-                        queryset=Lesson.objects.filter(is_published=True).order_by('order').prefetch_related('attachments'),
+                        queryset=Lesson.objects.filter(is_published=True).select_related('webapp').order_by('order').prefetch_related('attachments'),
                     )
                 ),
             )
@@ -239,6 +249,7 @@ def course_detail(request, course_id: int):
         module._locked = module.requires_previous and not seen_lesson_ids <= completed_ids
         for lesson in module.lessons.all():
             lesson._completed_for_user = lesson.id in completed_ids
+            lesson._viewer_is_staff = bool(user.is_staff)
             seen_lesson_ids.add(lesson.id)
 
     return Status(200, course)
@@ -859,6 +870,8 @@ def copy_module(request, module_id: int, data: CopyModuleIn):
                 time_limit_seconds=lesson.time_limit_seconds,
                 order=lesson.order,
                 is_published=lesson.is_published,
+                webapp_id=lesson.webapp_id,
+                webapp_hash=lesson.webapp_hash,
             )
             LessonAttachment.objects.bulk_create([
                 LessonAttachment(
@@ -873,12 +886,14 @@ def copy_module(request, module_id: int, data: CopyModuleIn):
     return Status(201, new_module)
 
 
-@admin_router.post('/lessons', response={201: LessonOut, 403: Error, 404: Error, 409: Error})
+@admin_router.post('/lessons', response={201: LessonOut, 400: Error, 403: Error, 404: Error, 409: Error})
 def create_lesson(request, data: LessonIn):
     staff_required(request)
 
     if not Module.objects.filter(id=data.module_id).exists():
         return Status(404, Error(detail='Module does not exist'))
+    if data.webapp_id is not None and not WebApp.objects.filter(id=data.webapp_id).exists():
+        return Status(400, Error(detail='App não encontrado'))
 
     current_max = Lesson.objects.filter(module_id=data.module_id).aggregate(models.Max('order'))['order__max']
     next_order = 0 if current_max is None else current_max + 1
@@ -897,6 +912,8 @@ def create_lesson(request, data: LessonIn):
             time_limit_seconds=data.time_limit_seconds or 0,
             order=data.order if data.order > 0 else next_order,
             is_published=data.is_published,
+            webapp_id=data.webapp_id,
+            webapp_hash=_normalize_webapp_hash(data.webapp_hash) if data.webapp_id else '',
         )
     except IntegrityError:
         return Status(409, Error(detail='Order conflict or invalid video fields'))
@@ -907,16 +924,16 @@ def create_lesson(request, data: LessonIn):
 @admin_router.get('/lessons/{lesson_id}', response={200: LessonOut, 404: Error})
 def get_lesson(request, lesson_id: int):
     staff_required(request)
-    return get_object_or_404(Lesson, id=lesson_id)
+    return _staff_lesson(get_object_or_404(Lesson.objects.select_related('webapp'), id=lesson_id))
 
 
 @admin_router.get('/lessons', response=list[LessonOut])
 def list_lessons(request, module_id: int):
     staff_required(request)
-    return Lesson.objects.filter(module_id=module_id).order_by('order')
+    return [_staff_lesson(l) for l in Lesson.objects.filter(module_id=module_id).select_related('webapp').order_by('order')]
 
 
-@admin_router.put('/lessons/{lesson_id}', response={200: LessonOut, 403: Error, 404: Error, 409: Error})
+@admin_router.put('/lessons/{lesson_id}', response={200: LessonOut, 400: Error, 403: Error, 404: Error, 409: Error})
 def update_lesson(request, lesson_id: int, data: LessonUpdateIn):
     staff_required(request)
 
@@ -924,6 +941,18 @@ def update_lesson(request, lesson_id: int, data: LessonUpdateIn):
     old_video = (lesson.video_provider, lesson.video_id)
 
     dumped = data.model_dump(exclude_unset=True)
+    dumped.pop('clear_webapp', None)
+    dumped.pop('webapp_id', None)
+    dumped.pop('webapp_hash', None)
+    if data.clear_webapp:
+        lesson.webapp = None
+        lesson.webapp_hash = ''
+    elif data.webapp_id is not None:
+        if not WebApp.objects.filter(id=data.webapp_id).exists():
+            return Status(400, Error(detail='App não encontrado'))
+        lesson.webapp_id = data.webapp_id
+    if not data.clear_webapp and data.webapp_hash is not None:
+        lesson.webapp_hash = _normalize_webapp_hash(data.webapp_hash)
     text_fields = {'description', 'video_provider', 'video_id', 'content'}
     for field, value in dumped.items():
         if field in text_fields and value is None:
@@ -938,7 +967,7 @@ def update_lesson(request, lesson_id: int, data: LessonUpdateIn):
     # à mão a cada save (publicar/renomear) nem re-varre a biblioteca à toa.
     if (lesson.video_provider, lesson.video_id) != old_video:
         _enqueue_panda_duration(lesson)
-    return Status(200, lesson)
+    return Status(200, _staff_lesson(lesson))
 
 
 @admin_router.delete('/lessons/{lesson_id}', response={204: None, 403: Error, 404: Error})

@@ -251,6 +251,13 @@ onMounted(checkForm)
         @toggle-complete="toggleComplete"
       />
 
+      <CourseWebAppEmbed
+        v-if="currentLesson.webapp"
+        :key="currentLesson.id"
+        :url="currentLesson.webapp.url"
+        :name="currentLesson.webapp.name"
+      />
+
       <CourseLessonContent :content="currentLesson.content" />
 
       <CourseLessonAttachments :attachments="currentLesson.attachments" />

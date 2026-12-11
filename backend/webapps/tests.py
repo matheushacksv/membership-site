@@ -91,6 +91,12 @@ class WebAppAccessTests(TestCase):
         r = self.client.get('/apps/kit/config.js')
         self.assertTrue(r['Content-Type'].startswith('text/javascript'))
 
+    def test_x_frame_options_sameorigin(self):
+        self.login(self.aluno)
+        self.assertEqual(self.client.get('/apps/kit/')['X-Frame-Options'], 'SAMEORIGIN')
+        self.assertEqual(self.client.get('/apps/kit/nao-existe.js')['X-Frame-Options'], 'SAMEORIGIN')
+        self.assertEqual(self.client.get('/apps/outro/')['X-Frame-Options'], 'SAMEORIGIN')
+
     def test_etag_devolve_304(self):
         self.login(self.aluno)
         etag = self.client.get('/apps/kit/')['ETag']

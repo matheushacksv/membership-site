@@ -21,6 +21,13 @@ const voltar = () => {
 }
 const returning = ref(false)
 onMounted(async () => {
+  // Dentro do iframe da aula o login ficaria espremido: sobe pra janela inteira.
+  try {
+    if (window.top && window.top !== window.self) {
+      window.top.location.href = window.location.href
+      return
+    }
+  } catch { /* top de outra origem: segue normal */ }
   const target = voltar()
   if (!target || !refresh.value) return
   returning.value = true

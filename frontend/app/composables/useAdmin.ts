@@ -102,6 +102,8 @@ export interface LessonItem {
   duration_seconds?: number
   order: number
   is_published: boolean
+  webapp_id?: number | null
+  webapp_hash?: string
 }
 
 export interface LessonInput {
@@ -117,6 +119,9 @@ export interface LessonInput {
   duration_seconds?: number
   order?: number
   is_published?: boolean
+  webapp_id?: number | null
+  clear_webapp?: boolean
+  webapp_hash?: string
 }
 
 export interface AdminUser {

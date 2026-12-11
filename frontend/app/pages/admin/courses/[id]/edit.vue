@@ -625,6 +625,7 @@ const savedLabel = computed(() => {
     <AdminLessonEditModal
       :open="lessonModalOpen"
       :lesson-id="editingLessonId"
+      :course-id="courseId"
       @close="lessonModalOpen = false"
       @saved="() => {}"
     />

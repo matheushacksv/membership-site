@@ -12,6 +12,10 @@ export const buildWebAppLlmPrompt = (origin: string) => `Preciso que você crie 
 - Para navegar entre telas, use rotas por hash (#tela-1). Rotas por caminho (/apps/x/tela-1) dão 404, porque não há fallback para o index.html.
 - Só alunos logados com acesso ao curso vinculado conseguem abrir o app. A plataforma cuida disso antes de entregar qualquer arquivo: o app não precisa de tela de login.
 - Precisa funcionar bem no celular.
+- O app aparece EMBUTIDO na página da aula (iframe do mesmo domínio), abaixo do vídeo, e também pode ser aberto em tela cheia. Por isso:
+  - Layout fluido, que funcione de 320px até ~1100px de largura.
+  - Não use height: 100vh nem elementos position: fixed que dependam da janela inteira: dentro do iframe a altura acompanha o conteúdo.
+  - A aula pode abrir o app numa tela específica (ex.: ${origin}/apps/<endereco-do-app>/#exercicio-2). Leia o hash na carga da página e reaja ao evento hashchange.
 
 ## Como salvar os dados do aluno
 Cada aluno tem UM documento JSON por app, guardado na plataforma. O app lê e grava esse documento inteiro.
@@ -50,14 +54,13 @@ Regras de gravação:
 - Mostre ao aluno o estado da gravação ("Salvando…", "Salvo", "Erro ao salvar, tentando de novo").
 
 Login (só no 401):
-  location.href = '/login?voltar=' + encodeURIComponent(location.href)
+  window.top.location.href = '/login?voltar=' + encodeURIComponent(location.href)
 O login devolve o aluno exatamente para a mesma tela, inclusive o #hash. Antes de redirecionar, guarde no localStorage o que ainda não foi salvo e reenvie ao voltar.
 
 ## O que NÃO fazer
 - Não chame nenhuma outra rota /api/ da plataforma: só a do estado acima é suportada para apps.
 - Não leia nem grave cookies, e não mande header Authorization: o login vai sozinho com credentials: 'include'.
 - Não use service worker nem tente virar PWA instalável.
-- Não abra o app dentro de iframe.
 
 ## Para testar fora da plataforma
 Coloque um modo de desenvolvimento: quando a página for aberta via file:// ou localhost, troque a API por localStorage, com a mesma interface (ler devolve o JSON ou nada; gravar substitui). Assim dá para testar sem subir o zip.
