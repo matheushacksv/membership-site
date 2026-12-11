@@ -15,18 +15,24 @@ class ExternalEnrollOut(Schema):
     skipped_course_ids: list[int]
 
 
-class EvolutionConfigIn(Schema):
+class OpenWAConfigIn(Schema):
     base_url: str = ''
-    instance: str = ''
+    session_id: str = ''
     api_key: str = ''
     is_active: bool = False
 
 
-class EvolutionConfigOut(Schema):
+class OpenWAConfigOut(Schema):
     base_url: str
-    instance: str
+    session_id: str
     api_key: str
     is_active: bool
+
+
+class OpenWATestOut(Schema):
+    ok: bool
+    status: str
+    phone: str = ''
 
 
 class PandaConfigIn(Schema):

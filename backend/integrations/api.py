@@ -2,6 +2,7 @@ import hmac
 import json
 import logging
 import secrets
+import urllib.error
 
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
@@ -17,12 +18,13 @@ from core.utils.permissions import staff_required
 from courses.models import Course, Lesson
 from enrollments.models import CourseEnrollment
 from enrollments.services import expiry_from_days
-from integrations.models import EvolutionConfig, PandaConfig
+from integrations.models import OpenWAConfig, PandaConfig
 from integrations.schemas import (
-    EvolutionConfigIn,
-    EvolutionConfigOut,
     ExternalEnrollIn,
     ExternalEnrollOut,
+    OpenWAConfigIn,
+    OpenWAConfigOut,
+    OpenWATestOut,
     PandaConfigIn,
     PandaConfigOut,
 )
@@ -38,22 +40,43 @@ def kiwify_config(request):
     return Status(200, {'token': settings.KIWIFY_WEBHOOK_TOKEN or ''})
 
 
-@router.get('/evolution/config', response={200: EvolutionConfigOut, 403: Error})
-def get_evolution_config(request):
+@router.get('/openwa/config', response={200: OpenWAConfigOut, 403: Error})
+def get_openwa_config(request):
     staff_required(request)
-    return Status(200, EvolutionConfig.load())
+    return Status(200, OpenWAConfig.load())
 
 
-@router.put('/evolution/config', response={200: EvolutionConfigOut, 403: Error})
-def update_evolution_config(request, data: EvolutionConfigIn):
+@router.put('/openwa/config', response={200: OpenWAConfigOut, 403: Error})
+def update_openwa_config(request, data: OpenWAConfigIn):
     staff_required(request)
-    cfg = EvolutionConfig.load()
+    cfg = OpenWAConfig.load()
     cfg.base_url = data.base_url.strip()
-    cfg.instance = data.instance.strip()
+    cfg.session_id = data.session_id.strip()
     cfg.api_key = data.api_key.strip()
     cfg.is_active = data.is_active
     cfg.save()
     return Status(200, cfg)
+
+
+@router.post('/openwa/test', response={200: OpenWATestOut, 400: Error, 403: Error})
+def test_openwa(request):
+    """Confere URL/chave/sessão salvas: busca a sessão no OpenWA e devolve o status
+    (`ready` = conectada e pronta pra enviar). Não manda mensagem."""
+    staff_required(request)
+    from integrations.tasks import check_openwa_session  # lazy: tasks importa accounts.api
+
+    cfg = OpenWAConfig.load()
+    if not (cfg.base_url and cfg.session_id and cfg.api_key):
+        return Status(400, Error(detail='Preencha URL, sessão e API key e salve antes de testar.'))
+    try:
+        data = check_openwa_session(cfg)
+    except urllib.error.HTTPError as e:
+        hint = {401: 'API key inválida', 403: 'API key sem permissão', 404: 'Sessão não encontrada'}
+        return Status(400, Error(detail=hint.get(e.code, f'OpenWA respondeu HTTP {e.code}')))
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        return Status(400, Error(detail=f'Não foi possível falar com o OpenWA: {e}'))
+    status = str(data.get('status') or '')
+    return Status(200, OpenWATestOut(ok=status == 'ready', status=status, phone=str(data.get('phone') or '')))
 
 
 @router.get('/panda/config', response={200: PandaConfigOut, 403: Error})

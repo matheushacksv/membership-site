@@ -7,8 +7,8 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from courses.models import Course, Lesson, Module
-from integrations.api import backfill_panda
-from integrations.models import EvolutionConfig, PandaConfig
+from integrations.api import backfill_panda, test_openwa
+from integrations.models import OpenWAConfig, PandaConfig
 from integrations.tasks import (
     _normalize_number,
     _panda_video_id,
@@ -45,6 +45,8 @@ class NormalizeNumberTests(TestCase):
 
 
 class SendWhatsappAccessTests(TestCase):
+    BASE = 'https://wa.example.com/api/sessions/sess-1'
+
     def setUp(self):
         self.user = User.objects.create_user(
             email='aluno@test.com', password='x', name='Aluno'
@@ -53,27 +55,57 @@ class SendWhatsappAccessTests(TestCase):
         self.user.save()
 
     def _configure(self, **over):
-        cfg = EvolutionConfig.load()
-        cfg.base_url = over.get('base_url', 'https://evo.example.com/')
-        cfg.instance = over.get('instance', 'minha-inst')
+        cfg = OpenWAConfig.load()
+        cfg.base_url = over.get('base_url', 'https://wa.example.com/')
+        cfg.session_id = over.get('session_id', 'sess-1')
         cfg.api_key = over.get('api_key', 'sekret')
         cfg.is_active = over.get('is_active', True)
         cfg.save()
         return cfg
 
-    def test_ready_sends_post_with_magic_link(self):
+    def _fake_openwa(self, registered: set[str]):
+        """urlopen fake: contacts/check responde exists só p/ números em `registered`."""
+        def fake(req, timeout=None):
+            if '/contacts/check/' in req.full_url:
+                n = req.full_url.rsplit('/', 1)[1]
+                ok = n in registered
+                return _cm({'number': n, 'exists': ok, 'whatsappId': f'{n}@c.us' if ok else None})
+            return _cm({'id': 'msg-1'})
+        return fake
+
+    def test_ready_checks_number_then_sends_magic_link(self):
         self._configure()
-        with mock.patch(URLOPEN) as urlopen:
+        with mock.patch(URLOPEN, side_effect=self._fake_openwa({'5511999998888'})) as urlopen:
             send_whatsapp_access(self.user.id)
 
-        urlopen.assert_called_once()
-        req = urlopen.call_args[0][0]
-        # rstrip do trailing slash + monta a rota sendText/{instance}
-        self.assertEqual(req.full_url, 'https://evo.example.com/message/sendText/minha-inst')
-        self.assertEqual(req.get_header('Apikey'), 'sekret')
-        payload = json.loads(req.data)
-        self.assertEqual(payload['number'], '5511999998888')
+        check, send = (c[0][0] for c in urlopen.call_args_list)
+        self.assertEqual(check.full_url, f'{self.BASE}/contacts/check/5511999998888')
+        self.assertEqual(check.get_method(), 'GET')
+        self.assertEqual(send.full_url, f'{self.BASE}/messages/send-text')
+        self.assertEqual(send.get_method(), 'POST')
+        self.assertEqual(send.get_header('X-api-key'), 'sekret')
+        payload = json.loads(send.data)
+        self.assertEqual(payload['chatId'], '5511999998888@c.us')
         self.assertIn('/magic?token=', payload['text'])
+
+    def test_falls_back_to_number_without_ninth_digit(self):
+        self._configure()
+        with mock.patch(URLOPEN, side_effect=self._fake_openwa({'551199998888'})) as urlopen:
+            send_whatsapp_access(self.user.id)
+
+        urls = [c[0][0].full_url for c in urlopen.call_args_list]
+        self.assertEqual(urls, [
+            f'{self.BASE}/contacts/check/5511999998888',
+            f'{self.BASE}/contacts/check/551199998888',
+            f'{self.BASE}/messages/send-text',
+        ])
+        self.assertEqual(json.loads(urlopen.call_args_list[-1][0][0].data)['chatId'], '551199998888@c.us')
+
+    def test_number_without_whatsapp_no_send(self):
+        self._configure()
+        with mock.patch(URLOPEN, side_effect=self._fake_openwa(set())) as urlopen:
+            send_whatsapp_access(self.user.id)
+        self.assertFalse(any('send-text' in c[0][0].full_url for c in urlopen.call_args_list))
 
     def test_inactive_config_no_send(self):
         self._configure(is_active=False)
@@ -94,6 +126,31 @@ class SendWhatsappAccessTests(TestCase):
         with mock.patch(URLOPEN) as urlopen:
             send_whatsapp_access(self.user.id)
         urlopen.assert_not_called()
+
+
+class OpenWATestEndpointTests(TestCase):
+    def setUp(self):
+        staff = User.objects.create_user(email='staff@test.com', password='x')
+        staff.is_staff = True
+        staff.save()
+        self.request = SimpleNamespace(auth=staff)
+        cfg = OpenWAConfig.load()
+        cfg.base_url, cfg.session_id, cfg.api_key = 'https://wa.example.com', 'sess-1', 'k'
+        cfg.save()
+
+    def test_ready_session(self):
+        with mock.patch(URLOPEN, return_value=_cm({'status': 'ready', 'phone': '5548'})):
+            res = test_openwa(self.request)
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.value.ok)
+        self.assertEqual(res.value.phone, '5548')
+
+    def test_bad_key(self):
+        err = urllib.error.HTTPError('u', 401, 'Unauthorized', {}, None)
+        with mock.patch(URLOPEN, side_effect=err):
+            res = test_openwa(self.request)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('API key', res.value.detail)
 
 
 class PandaVideoIdTests(TestCase):

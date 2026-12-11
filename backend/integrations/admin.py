@@ -1,11 +1,11 @@
 from django.contrib import admin
 
-from .models import EvolutionConfig, PandaConfig
+from .models import OpenWAConfig, PandaConfig
 
 
-@admin.register(EvolutionConfig)
-class EvolutionConfigAdmin(admin.ModelAdmin):
-    list_display = ('instance', 'is_active', 'updated_at')
+@admin.register(OpenWAConfig)
+class OpenWAConfigAdmin(admin.ModelAdmin):
+    list_display = ('session_id', 'is_active', 'updated_at')
 
 
 @admin.register(PandaConfig)

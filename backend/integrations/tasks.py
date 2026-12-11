@@ -1,13 +1,16 @@
 import json
+import logging
 import re
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from accounts.api import build_magic_login_url
 from accounts.models import User
-from integrations.models import EvolutionConfig, PandaConfig
+from integrations.models import OpenWAConfig, PandaConfig
+
+logger = logging.getLogger(__name__)
 
 # Panda: a duração vem da LISTAGEM (GET /videos devolve `length` + `video_external_id` por
 # item), então varremos a biblioteca em páginas em vez de 1 GET por vídeo. THROTTLE espaça
@@ -17,7 +20,7 @@ PANDA_PAGE_LIMIT = 100
 
 
 def _normalize_number(phone: str) -> str:
-    """Telefone livre → só dígitos com DDI, formato que a Evolution espera.
+    """Telefone livre → só dígitos com DDI, formato que o OpenWA espera.
 
     ponytail: assume Brasil. DDD+número (10-11 dígitos) sem DDI → prefixa 55.
     Já com DDI (12-13 díg) mantém. Trocar/parametrizar se for atender internacional.
@@ -28,14 +31,46 @@ def _normalize_number(phone: str) -> str:
     return digits
 
 
-def send_whatsapp_access(user_id: int) -> None:
-    """Tarefa django-q: manda WhatsApp reforçando acesso, com magic-login link (2h).
+def _openwa_request(cfg: OpenWAConfig, method: str, path: str, payload: dict | None = None) -> dict:
+    """Chamada à API do OpenWA (`{base_url}/api/sessions/{session_id}/...`), JSON na ida e
+    na volta. Erro HTTP/rede sobe (django-q registra a falha)."""
+    url = f'{cfg.base_url.rstrip("/")}/api/sessions/{quote(cfg.session_id, safe="")}{path}'
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'X-API-Key': cfg.api_key,
+        },
+        method=method,
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 (URL é config staff)
+        return json.loads(resp.read() or b'{}')
 
-    Best-effort: se a config não estiver pronta ou o usuário não tiver telefone,
-    retorna sem enviar. Erro de rede levanta → django-q loga/retenta (limitado por
-    max_attempts no Q_CLUSTER). Nunca é chamada de forma que derrube o request.
+
+def _resolve_whatsapp_id(cfg: OpenWAConfig, number: str) -> str | None:
+    """Pergunta ao WhatsApp qual é o JID real do número (`contacts/check`). Resolve o
+    9º dígito de celular BR: conta antiga pode estar registrada sem ele. Se a forma
+    com 9 não existir, tenta sem. None = número não tem WhatsApp."""
+    candidates = [number]
+    if len(number) == 13 and number.startswith('55') and number[4] == '9':
+        candidates.append(number[:4] + number[5:])
+    for n in candidates:
+        data = _openwa_request(cfg, 'GET', f'/contacts/check/{n}')
+        if data.get('exists') and data.get('whatsappId'):
+            return data['whatsappId']
+    return None
+
+
+def send_whatsapp_access(user_id: int) -> None:
+    """Tarefa django-q: manda WhatsApp (OpenWA) reforçando acesso, com magic-login link (2h).
+
+    Best-effort: se a config não estiver pronta, o usuário não tiver telefone ou o número
+    não tiver WhatsApp, retorna sem enviar. Erro de rede/HTTP levanta → django-q registra
+    a falha (sem retry, max_attempts=1 no Q_CLUSTER). Nunca derruba o request.
     """
-    cfg = EvolutionConfig.load()
+    cfg = OpenWAConfig.load()
     if not cfg.ready:
         return
 
@@ -47,19 +82,22 @@ def send_whatsapp_access(user_id: int) -> None:
     if not number:
         return
 
+    chat_id = _resolve_whatsapp_id(cfg, number)
+    if not chat_id:
+        logger.info('WhatsApp de acesso não enviado: user %s sem WhatsApp (%s)', user.pk, number)
+        return
+
     link = build_magic_login_url(user)
     text = (
         f'Olá {user.name or ""}! Seu acesso à plataforma está pronto. '
         f'Entre direto por aqui (link válido 2h, só pra você):\n{link}'
     )
-    body = json.dumps({'number': number, 'text': text}).encode()
-    req = urllib.request.Request(
-        f'{cfg.base_url.rstrip("/")}/message/sendText/{cfg.instance}',
-        data=body,
-        headers={'Content-Type': 'application/json', 'apikey': cfg.api_key},
-        method='POST',
-    )
-    urllib.request.urlopen(req, timeout=10)  # noqa: S310 (URL é config staff)
+    _openwa_request(cfg, 'POST', '/messages/send-text', {'chatId': chat_id, 'text': text})
+
+
+def check_openwa_session(cfg: OpenWAConfig) -> dict:
+    """Estado da sessão no OpenWA (usado pelo botão "Testar conexão" do admin)."""
+    return _openwa_request(cfg, 'GET', '')
 
 
 def _panda_video_id(raw: str) -> str:

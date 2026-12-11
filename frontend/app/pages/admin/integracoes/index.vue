@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Loader2, Plug, MessageCircle, Video } from 'lucide-vue-next'
-import type { EvolutionConfig, PandaConfig } from '~/composables/useAdmin'
+import type { OpenWAConfig, PandaConfig } from '~/composables/useAdmin'
 
 definePageMeta({ layout: 'admin', middleware: 'admin' })
 useHead({ title: 'Integrações | Admin' })
@@ -8,17 +8,17 @@ useHead({ title: 'Integrações | Admin' })
 const admin = useAdmin()
 const toast = useToast()
 
-const form = reactive<EvolutionConfig>({
+const form = reactive<OpenWAConfig>({
   base_url: '',
-  instance: '',
+  session_id: '',
   api_key: '',
   is_active: false,
 })
 
 const saving = ref(false)
 
-const { pending } = await useAsyncData('admin-evolution-config', async () => {
-  const cfg = await admin.getEvolutionConfig()
+const { pending } = await useAsyncData('admin-openwa-config', async () => {
+  const cfg = await admin.getOpenWAConfig()
   Object.assign(form, cfg)
   return cfg
 })
@@ -26,13 +26,29 @@ const { pending } = await useAsyncData('admin-evolution-config', async () => {
 const save = async () => {
   saving.value = true
   try {
-    const cfg = await admin.saveEvolutionConfig({ ...form })
+    const cfg = await admin.saveOpenWAConfig({ ...form })
     Object.assign(form, cfg)
     toast.success('Configuração salva')
   } catch (e: any) {
     toast.error(e?.data?.detail || 'Falha ao salvar')
   } finally {
     saving.value = false
+  }
+}
+
+// Testa a config SALVA (o backend lê do banco), então salva antes se o form mudou.
+const testing = ref(false)
+const testConnection = async () => {
+  testing.value = true
+  try {
+    await admin.saveOpenWAConfig({ ...form })
+    const r = await admin.testOpenWA()
+    if (r.ok) toast.success(`Conectado${r.phone ? ` (${r.phone})` : ''}, pronto para enviar`)
+    else toast.error(`Sessão encontrada, mas não está pronta (status: ${r.status || 'desconhecido'})`)
+  } catch (e: any) {
+    toast.error(e?.data?.detail || 'Falha ao testar conexão')
+  } finally {
+    testing.value = false
   }
 }
 
@@ -98,7 +114,7 @@ const runBackfill = async () => {
     >
       <div class="flex items-center gap-2.5 mb-1">
         <MessageCircle class="w-4 h-4 text-emerald-400" />
-        <h2 class="text-base font-medium text-white">WhatsApp: Evolution API</h2>
+        <h2 class="text-base font-medium text-white">WhatsApp: OpenWA</h2>
       </div>
       <p class="text-xs text-neutral-500 mb-6">
         Ao criar um aluno com telefone, envia uma mensagem de acesso com link de login
@@ -111,23 +127,23 @@ const runBackfill = async () => {
           <input
             v-model="form.base_url"
             type="url"
-            placeholder="https://sua-evolution.com"
+            placeholder="https://openwa.seudominio.com"
             class="w-full px-4 py-2.5 bg-white/5 border border-white/10 rounded-lg text-sm text-white focus:border-orange-500/50 focus:outline-none"
           >
         </div>
 
         <div>
-          <label class="block text-xs font-bold uppercase tracking-wider text-neutral-400 mb-1.5">Instance name</label>
+          <label class="block text-xs font-bold uppercase tracking-wider text-neutral-400 mb-1.5">ID da sessão</label>
           <input
-            v-model="form.instance"
+            v-model="form.session_id"
             type="text"
-            placeholder="minha-instancia"
+            placeholder="88af8380-d30c-4428-93c7-9a7f6ff2abbd"
             class="w-full px-4 py-2.5 bg-white/5 border border-white/10 rounded-lg text-sm text-white focus:border-orange-500/50 focus:outline-none"
           >
         </div>
 
         <div>
-          <label class="block text-xs font-bold uppercase tracking-wider text-neutral-400 mb-1.5">Instance API key</label>
+          <label class="block text-xs font-bold uppercase tracking-wider text-neutral-400 mb-1.5">API key</label>
           <input
             v-model="form.api_key"
             type="password"
@@ -143,7 +159,16 @@ const runBackfill = async () => {
           <span class="text-xs text-neutral-500">envia WhatsApp aos novos alunos com telefone</span>
         </label>
 
-        <div class="flex justify-end pt-2 border-t border-white/5">
+        <div class="flex justify-end gap-2 pt-2 border-t border-white/5">
+          <button
+            type="button"
+            :disabled="testing || saving"
+            class="inline-flex items-center gap-2 px-5 py-2 border border-white/10 hover:bg-white/5 disabled:opacity-50 text-white font-bold uppercase tracking-wider text-xs rounded-lg"
+            @click="testConnection"
+          >
+            <Loader2 v-if="testing" class="w-3.5 h-3.5 animate-spin" />
+            Testar conexão
+          </button>
           <button
             type="submit"
             :disabled="saving"

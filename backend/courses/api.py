@@ -618,7 +618,7 @@ def free_course_signup(request, slug: str, data: FreeSignupIn):
     )
 
     # Envio do acesso. Novo = email "definir senha"; existente = aviso de matrícula
-    # (login com a senha dele). WhatsApp (best-effort) só sai se EvolutionConfig ativo.
+    # (login com a senha dele). WhatsApp (best-effort) só sai se OpenWAConfig ativo.
     if created:
         async_task('accounts.tasks.send_welcome_email_with_reset', user.pk)
     else:

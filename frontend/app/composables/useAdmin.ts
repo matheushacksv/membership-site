@@ -134,11 +134,17 @@ export interface StaffCreateUserBody {
   course_ids?: number[]
 }
 
-export interface EvolutionConfig {
+export interface OpenWAConfig {
   base_url: string
-  instance: string
+  session_id: string
   api_key: string
   is_active: boolean
+}
+
+export interface OpenWATestResult {
+  ok: boolean
+  status: string
+  phone: string
 }
 
 export interface PandaConfig {
@@ -463,14 +469,16 @@ export const useAdmin = () => {
     listFormResponses: (course_id: number) =>
       api<FormResponseRow[]>(`/admin/courses/${course_id}/form/responses`),
 
-    // Integrações: Evolution API (WhatsApp)
-    getEvolutionConfig: () =>
-      api<EvolutionConfig>('/integrations/evolution/config'),
-    saveEvolutionConfig: (body: EvolutionConfig) =>
-      api<EvolutionConfig>('/integrations/evolution/config', {
+    // Integrações: OpenWA (WhatsApp)
+    getOpenWAConfig: () =>
+      api<OpenWAConfig>('/integrations/openwa/config'),
+    saveOpenWAConfig: (body: OpenWAConfig) =>
+      api<OpenWAConfig>('/integrations/openwa/config', {
         method: 'PUT',
         body,
       }),
+    testOpenWA: () =>
+      api<OpenWATestResult>('/integrations/openwa/test', { method: 'POST' }),
 
     // Integrações: Panda Video (duração automática das aulas)
     getPandaConfig: () =>
