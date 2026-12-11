@@ -1,16 +1,17 @@
 import io
+import smtplib
 from unittest import mock
 from urllib.parse import unquote
 
 from django.contrib.auth import get_user_model
 from django.core import mail, signing
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from PIL import Image
 from ninja_jwt.tokens import AccessToken, RefreshToken
 
 from accounts.api import MAGIC_LINK_SALT
-from accounts.tasks import send_password_changed_email
+from accounts.tasks import EmailDeliveryError, _retry_email, send_password_changed_email
 from courses.models import Course
 from enrollments.models import CourseEnrollment
 
@@ -199,3 +200,40 @@ class AvatarWebpTests(TestCase):
 
     def test_avatar_bytes_invalidos_400(self):
         self.assertEqual(self._upload(b'isto nao e png').status_code, 400)
+
+
+class EmailRetryTests(SimpleTestCase):
+    @mock.patch('accounts.tasks.time.sleep')
+    def test_retries_temporary_smtp_rejection_with_backoff(self, sleep):
+        temporary = smtplib.SMTPDataError(451, b'try again')
+        operation = mock.Mock(side_effect=[temporary, temporary, 1])
+        connection = mock.Mock()
+
+        self.assertEqual(_retry_email(operation, connection=connection), 1)
+        self.assertEqual(operation.call_count, 3)
+        self.assertEqual(connection.close.call_count, 2)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    @mock.patch('accounts.tasks.time.sleep')
+    def test_stops_after_three_temporary_failures(self, sleep):
+        operation = mock.Mock(side_effect=smtplib.SMTPDataError(451, b'try again'))
+
+        with self.assertRaisesRegex(EmailDeliveryError, '451'):
+            _retry_email(operation, connection=mock.Mock())
+
+        self.assertEqual(operation.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    @mock.patch('accounts.tasks.time.sleep')
+    def test_does_not_retry_permanent_recipient_rejection(self, sleep):
+        operation = mock.Mock(
+            side_effect=smtplib.SMTPRecipientsRefused({'aluno@test.com': (550, b'unknown recipient')}),
+        )
+
+        with self.assertRaises(EmailDeliveryError) as error:
+            _retry_email(operation, connection=mock.Mock())
+
+        self.assertIn('550', str(error.exception))
+        self.assertNotIn('aluno@test.com', str(error.exception))
+        operation.assert_called_once_with()
+        sleep.assert_not_called()

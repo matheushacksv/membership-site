@@ -44,6 +44,7 @@ Backend `.env` (no `.env.example` committed):
 - Django: `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` (comma-separated)
 - Frontend link: `FRONTEND_URL` (used in reset/welcome emails, magic-login links, and WhatsApp access messages)
 - Email (SMTP): `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL`
+  - Production uses the Google Workspace SMTP relay with authorization by the server’s outbound IP. Set `EMAIL_HOST=smtp-relay.gmail.com`, `EMAIL_PORT=587`, and `EMAIL_USE_TLS=True` for STARTTLS. Leave `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` empty, and keep `DEFAULT_FROM_EMAIL` on an authorized Workspace domain.
 - Integrations: `KIWIFY_WEBHOOK_TOKEN`, `WEBHOOK_TOKEN` (external/CRM enroll)
 - OpenWA (WhatsApp) config is **DB-backed** (`integrations.OpenWAConfig` singleton, edited in the admin UI), **not** env vars.
 

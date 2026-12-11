@@ -1,4 +1,5 @@
 import logging
+import smtplib
 import time
 
 from django.conf import settings
@@ -16,6 +17,43 @@ from core.utils.email import build_branded_email
 from .models import User
 
 logger = logging.getLogger(__name__)
+
+
+class EmailDeliveryError(RuntimeError):
+    """SMTP failure safe to report in worker logs."""
+
+
+def _retry_email(operation, *, connection):
+    """Retry transient SMTP failures up to three times within the same task."""
+    for delay in (1, 2, None):
+        try:
+            return operation()
+        except smtplib.SMTPRecipientsRefused as exc:
+            codes = {code for code, _ in exc.recipients.values()}
+            transient = bool(codes) and all(400 <= code < 500 for code in codes)
+            failure = f'SMTPRecipientsRefused ({", ".join(map(str, sorted(codes)))})'
+        except smtplib.SMTPResponseException as exc:
+            transient = 400 <= exc.smtp_code < 500
+            failure = f'{type(exc).__name__} ({exc.smtp_code})'
+        except OSError as exc:
+            transient = isinstance(exc, (smtplib.SMTPServerDisconnected, TimeoutError, ConnectionError))
+            failure = type(exc).__name__
+
+        # Django can retain a partially opened SMTP connection on failure.
+        try:
+            connection.close()
+        except OSError:
+            pass
+
+        if not transient or delay is None:
+            raise EmailDeliveryError(f'Falha no envio de e-mail: {failure}')
+        time.sleep(delay)
+
+
+def _send_email(*args, **kwargs):
+    connection = get_connection(fail_silently=False)
+    message = build_branded_email(*args, connection=connection, **kwargs)
+    _retry_email(message.send, connection=connection)
 
 
 def _password_setup_url(user: User) -> str:
@@ -52,7 +90,7 @@ def send_welcome_email(user_id: int):
         return
 
     subject, text, content, cta_label, cta_url = _build_welcome_email(user)
-    build_branded_email(subject, [user.email], text=text, content_html=content, cta_label=cta_label, cta_url=cta_url).send(fail_silently=False)
+    _send_email(subject, [user.email], text=text, content_html=content, cta_label=cta_label, cta_url=cta_url)
 
 
 def send_welcome_emails(user_ids: list[int]):
@@ -70,8 +108,8 @@ def send_welcome_emails(user_ids: list[int]):
     pace = settings.EMAIL_PACE_SECONDS
     users = list(User.objects.filter(id__in=user_ids))
     connection = get_connection(fail_silently=False)
-    connection.open()
     try:
+        _retry_email(connection.open, connection=connection)
         for i, user in enumerate(users):
             subject, text, content, cta_label, cta_url = _build_welcome_email(user)
             msg = build_branded_email(
@@ -79,9 +117,9 @@ def send_welcome_emails(user_ids: list[int]):
                 cta_label=cta_label, cta_url=cta_url, connection=connection,
             )
             try:
-                msg.send()
-            except Exception as e:  # noqa: BLE001
-                logger.warning('welcome email falhou p/ %s: %s', user.email, e)
+                _retry_email(msg.send, connection=connection)
+            except EmailDeliveryError as exc:
+                logger.warning('Falha no envio de boas-vindas para usuário %s: %s', user.pk, exc)
             if pace and i < len(users) - 1:
                 time.sleep(pace)
     finally:
@@ -108,17 +146,17 @@ def send_new_course_email(user_id: int, course_name: str = ''):
         f'<p>Seu acesso ao curso <strong>{course}</strong> foi liberado. '
         'Entre com sua senha de sempre para começar.</p>'
     )
-    build_branded_email(
+    _send_email(
         'Novo curso liberado', [user.email], text=text, content_html=content,
         cta_label='Acessar a plataforma', cta_url=login_url,
-    ).send(fail_silently=True)
+    )
 
 
 def send_external_access_email(user_id: int, course_names: list[str] | None = None):
     """Notifica um usuário JÁ EXISTENTE que foi matriculado via external_enroll (CRM).
 
     Um único email cobrindo todos os cursos da chamada (não 1 por curso). Usuário novo
-    NÃO usa isto, recebe o email padrão de definir senha. fail_silently: best-effort.
+    NÃO usa isto, recebe o email padrão de definir senha.
     """
     try:
         user = User.objects.get(id=user_id)
@@ -142,10 +180,10 @@ def send_external_access_email(user_id: int, course_names: list[str] | None = No
         f'<p>Você foi matriculado {alvo}. Entre com sua senha de sempre no botão abaixo. '
         f'Se precisar, <a href="{forgot_url}" style="color:#265F34;">redefina a senha</a>.</p>'
     )
-    build_branded_email(
+    _send_email(
         'Você foi matriculado', [user.email], text=text, content_html=content,
         cta_label='Entrar na plataforma', cta_url=login_url,
-    ).send(fail_silently=True)
+    )
 
 
 def send_reset_email(user_id: int, reset_url: str):
@@ -166,10 +204,10 @@ def send_reset_email(user_id: int, reset_url: str):
         '(o link expira em 24 horas).</p>'
         '<p style="color:#71717a;font-size:13px;">Se você não solicitou, ignore este email.</p>'
     )
-    build_branded_email(
+    _send_email(
         'Redefinição de senha - Grupo Enriquecedor', [user.email], text=text, content_html=content,
         cta_label='Redefinir senha', cta_url=reset_url,
-    ).send(fail_silently=True)
+    )
 
 def send_password_changed_email(user_id: int):
     """Avisa o dono da conta que a senha mudou, com link pra retomar se não foi ele.
@@ -202,10 +240,10 @@ def send_password_changed_email(user_id: int):
         '<p><strong>Se não foi você</strong>, clique no botão abaixo para definir uma nova senha. '
         'Isso invalida a senha que acabou de ser criada.</p>'
     )
-    build_branded_email(
+    _send_email(
         'Sua senha foi alterada - Grupo Enriquecedor', [user.email], text=text, content_html=content,
         cta_label='Não fui eu, redefinir senha', cta_url=recover_url,
-    ).send(fail_silently=True)
+    )
 
 
 def send_welcome_email_with_reset(user_id: int, reset_url: str | None = None):
