@@ -10,6 +10,7 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import models, transaction
 from django.db.models import Count, Exists, F, OuterRef, Prefetch, Subquery
+from django.db.models.functions import Coalesce
 from django.db.models.query_utils import Q
 from django.db.utils import IntegrityError
 from django.http import HttpResponseRedirect
@@ -157,32 +158,40 @@ def list_my_courses(request):
         .values('lesson_id')[:1]
     )
 
-    return (
-        Course.objects.filter(
-            is_active=True,
-            enrollments__user=user,
-            enrollments__is_active=True,
+    # Tudo via subquery correlacionada: os Count com joins em matrícula/aulas/progresso
+    # de TODOS os alunos geravam um produto cartesiano (segundos por request).
+    enrolled = CourseEnrollment.objects.filter(user=user, is_active=True, course=OuterRef('pk')).filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+    )
+    total_sq = (
+        Lesson.objects.filter(module__course=OuterRef('pk'), is_published=True)
+        .order_by()
+        .values('module__course')
+        .annotate(n=Count('id'))
+        .values('n')
+    )
+    completed_sq = (
+        LessonProgress.objects.filter(
+            user=user,
+            lesson__module__course=OuterRef('pk'),
+            lesson__is_published=True,
+            completed_at__isnull=False,
         )
-        .filter(Q(enrollments__expires_at__isnull=True) | Q(enrollments__expires_at__gt=now))
+        .order_by()
+        .values('lesson__module__course')
+        .annotate(n=Count('lesson_id', distinct=True))
+        .values('n')
+    )
+
+    return (
+        Course.objects.filter(is_active=True)
+        .filter(Exists(enrolled))
         .annotate(
-            total_lessons=Count(
-                'modules__lessons',
-                filter=Q(modules__lessons__is_published=True),
-                distinct=True,
-            ),
-            completed_lessons=Count(
-                'modules__lessons',
-                filter=Q(
-                    modules__lessons__is_published=True,
-                    modules__lessons__progress__user=user,
-                    modules__lessons__progress__completed_at__isnull=False,
-                ),
-                distinct=True,
-            ),
+            total_lessons=Coalesce(Subquery(total_sq), 0),
+            completed_lessons=Coalesce(Subquery(completed_sq), 0),
             duration_seconds=course_duration_sq(),
             resume_lesson_id=Subquery(resume_sq),
         )
-        .distinct()
         .order_by('name')
     )
 
