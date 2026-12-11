@@ -5,7 +5,8 @@ cursos.henriquegoularte.com.br {
         max_size 50MB
     }
 
-    @backend path /api/* /dj-admin/*
+    # /apps/*: apps estáticos subidos pela staff (zip), servidos pelo Django.
+    @backend path /api/* /dj-admin/* /apps/*
     handle @backend {
         reverse_proxy backend:8000
     }

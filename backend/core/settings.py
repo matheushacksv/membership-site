@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     'integrations',
     'tickets',
     'announcements',
+    'webapps',
 ]
 
 MIDDLEWARE = [

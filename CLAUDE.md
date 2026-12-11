@@ -51,14 +51,14 @@ Frontend `.env`: `NUXT_PUBLIC_API_BASE` (e.g. `http://localhost:8000/api`).
 
 ## Architecture
 
-Single Django project `core/` with feature apps as siblings: `accounts`, `courses`, `enrollments`, `integrations`. API surface is **django-ninja**, not DRF, keep that in mind when adding endpoints.
+Single Django project `core/` with feature apps as siblings: `accounts`, `courses`, `enrollments`, `integrations`, `tickets`, `announcements`, `webapps`. API surface is **django-ninja**, not DRF, keep that in mind when adding endpoints.
 
 ### API wiring
 
 - `core/api.py` instantiates a single `NinjaAPI(auth=JWTAuth())`, **every route is JWT-authenticated by default**. Public endpoints (register/login/refresh, webhooks, password reset) must opt out with `auth=None` on the decorator.
-- Per-app routers live in `<app>/api.py` and are mounted via `api.add_router("/<prefix>", router)` in `core/api.py`. Currently mounted: `/auth`, `/catalog`, `/admin`, `/enrollments`, `/integrations`.
+- Per-app routers live in `<app>/api.py` and are mounted via `api.add_router("/<prefix>", router)` in `core/api.py`. Currently mounted: `/auth`, `/catalog`, `/admin`, `/enrollments`, `/integrations`, `/tickets`, `/announcements`, `/apps`, `/admin/apps`.
 - To add a new app to the API, create `<app>/api.py` with a `Router(tags=[...])` and register it.
-- `core/urls.py` only exposes `/dj-admin/` (Django admin, moved off `/admin/` so the Nuxt SPA admin can own `/admin/*` behind Caddy) and `/api/`, no DRF urls, no app-level `urls.py`.
+- `core/urls.py` exposes `/dj-admin/` (Django admin, moved off `/admin/` so the Nuxt SPA admin can own `/admin/*` behind Caddy), `/api/` and `/apps/<slug>/...` (webapps file serving, plain Django view; Caddy routes `/apps/*` to the backend). No DRF urls, no app-level `urls.py`.
 - Pydantic-style request/response shapes live in `<app>/schemas.py`. Shared error shape: `core.utils.errors.Error`.
 - Staff-only endpoints call `core.utils.permissions.staff_required(request)` which raises `HttpError(403)`.
 
@@ -78,6 +78,8 @@ Single Django project `core/` with feature apps as siblings: `accounts`, `course
 - **enrollments**: `CourseEnrollment(user, course, is_active, expires_at, source, external_order_id)`. Unique on `(user, course)`. `source` is `'kiwify' | 'admin' | 'manual'`. Endpoints under `/enrollments`.
 - **integrations**: Kiwify webhook at `POST /api/integrations/kiwify/webhook?signature=<token>` (auth=None, query-param token comparison against `KIWIFY_WEBHOOK_TOKEN`). Events: `order_approved` → create user (if new) + enrollment + send welcome/reset email; `order_refunded` / `chargeback` → set enrollment inactive. Staff-only `GET /integrations/kiwify/config` exposes token to the admin UI. External/CRM enroll at `POST /integrations/external/enroll` (auth=None, `X-Token` header vs `WEBHOOK_TOKEN`).
   - **WhatsApp (OpenWA)**: gateway self-hosted (`openwa.henriquegoularte.com.br`, roda em outro servidor). `OpenWAConfig` singleton model (`base_url`, `session_id`, `api_key`, `is_active`; `.load()` / `.ready`) edited via staff `GET`/`PUT /integrations/openwa/config` (+ `POST /integrations/openwa/test`, checks session status) and the admin **Integrações** page. When a **new** user with a `phone` is created (Kiwify + CRM funnel through `_send_welcome_with_reset`; staff manual create and LP signup enqueue directly), `integrations.tasks.send_whatsapp_access` fires a best-effort message reinforcing access, embedding the 2h magic-login link. Flow via `urllib`, header `X-API-Key`: `GET {base_url}/api/sessions/{session_id}/contacts/check/{number}` resolves the real JID (retries without the BR 9th digit), then `POST .../messages/send-text` `{chatId, text}`. Number without WhatsApp = silent skip. `_normalize_number` assumes BR (prefixes DDI `55`). `api_key` is a secret, exposed only through the staff endpoint, never `runtimeConfig.public`.
+
+- **webapps** ("Apps" no admin): staff sobe um `.zip` estático (HTML/JS/CSS, `index.html` na raiz ou numa pasta única) que é servido **no mesmo domínio** em `/apps/<slug>/`. Arquivos ficam no banco (`WebAppFile`, BinaryField; troca de zip é atômica, ETag + `no-cache`). Acesso: staff sempre; senão app ativo e (`course` null = qualquer logado, ou matrícula ativa no curso). Auth por **cookie**: `webapps.services.user_from_cookies` lê o JWT dos cookies `access`/`refresh` que o Nuxt grava (cai no refresh p/ o aluno não perder gravação após 30 min). Sem login → redirect `{FRONTEND_URL}/login?voltar=<path>`; `login.vue` renova a sessão via refresh e faz `location.replace` (com o `#hash`), validando origem em `utils/safeReturn.ts`. Estado do aluno: `GET/PUT /api/apps/{slug}/state` (auth `[JWTAuth(), cookie_jwt]`, um JSON por (app,user) em `WebAppState`, 204 se vazio, PUT exige `Content-Type: application/json` = proteção CSRF, limite 1 MB). Admin CRUD em `/api/admin/apps` (multipart no create/upload). O contrato para quem cria apps está em `frontend/app/utils/webappLlmPrompt.ts` (botão "Instrução para LLM"): **mudou rota/limite/status, atualize esse texto**.
 
 ### Frontend layout
 

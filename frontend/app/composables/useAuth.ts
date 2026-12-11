@@ -35,7 +35,7 @@ export const useAuth = () => {
       body: { email, password },
     })
     setSession(data)
-    await navigateTo(redirect)
+    if (redirect) await navigateTo(redirect)
   }
 
   const register = async (email: string, password: string, name: string, redirect = '/') => {

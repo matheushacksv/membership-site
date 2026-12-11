@@ -147,6 +147,25 @@ export interface OpenWATestResult {
   phone: string
 }
 
+export interface WebAppItem {
+  id: number
+  slug: string
+  name: string
+  course_id: number | null
+  course_name: string | null
+  is_active: boolean
+  file_count: number
+  total_size: number
+  uploaded_at: string | null
+  users_count: number
+}
+
+export interface WebAppFileItem {
+  path: string
+  size: number
+  content_type: string
+}
+
 export interface PandaConfig {
   base_url: string
   api_key: string
@@ -479,6 +498,22 @@ export const useAdmin = () => {
       }),
     testOpenWA: () =>
       api<OpenWATestResult>('/integrations/openwa/test', { method: 'POST' }),
+
+    // Apps (zip estático servido em /apps/<slug>/)
+    listWebApps: () => api<WebAppItem[]>('/admin/apps'),
+    createWebApp: (fd: FormData) =>
+      api<WebAppItem>('/admin/apps', { method: 'POST', body: fd }),
+    updateWebApp: (
+      id: number,
+      body: { name?: string, course_id?: number | null, clear_course?: boolean, is_active?: boolean },
+    ) => api<WebAppItem>(`/admin/apps/${id}`, { method: 'PATCH', body }),
+    uploadWebApp: (id: number, file: File) => {
+      const fd = new FormData()
+      fd.append('file', file)
+      return api<WebAppItem>(`/admin/apps/${id}/upload`, { method: 'POST', body: fd })
+    },
+    listWebAppFiles: (id: number) => api<WebAppFileItem[]>(`/admin/apps/${id}/files`),
+    deleteWebApp: (id: number) => api<void>(`/admin/apps/${id}`, { method: 'DELETE' }),
 
     // Integrações: Panda Video (duração automática das aulas)
     getPandaConfig: () =>

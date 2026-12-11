@@ -1,12 +1,41 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { FetchError } from 'ofetch'
+import { $fetch, FetchError } from 'ofetch'
 
 definePageMeta({ layout: 'auth' })
 useHead({ title: 'Entrar | Grupo Enriquecedor' })
 
-const { login } = useAuth()
+const { login, setSession, refresh } = useAuth()
 const route = useRoute()
+const config = useRuntimeConfig()
+
+// Vindo de um app (/apps/...): ?voltar=<url>. Com refresh válido → renova a sessão e volta
+// pro app sem pedir senha. $fetch direto (não useApi): no erro o useApi navega pra /login
+// e perderia o ?voltar.
+// O #hash do app (#exercicio-2) não vai pro servidor no redirect do backend: o browser o
+// carrega até a URL do login. Devolve ele junto.
+const voltar = () => {
+  const url = safeReturnUrl(route.query.voltar, config.public.apiBase as string)
+  if (!url || url.includes('#') || !window.location.hash) return url
+  return url + window.location.hash
+}
+const returning = ref(false)
+onMounted(async () => {
+  const target = voltar()
+  if (!target || !refresh.value) return
+  returning.value = true
+  try {
+    const tokens = await $fetch<{ access: string, refresh: string }>('/auth/refresh', {
+      baseURL: config.public.apiBase as string,
+      method: 'POST',
+      body: { refresh: refresh.value },
+    })
+    setSession(tokens)
+    window.location.replace(target)
+  } catch {
+    returning.value = false // refresh expirado: mostra o form
+  }
+})
 
 const email = ref('')
 const password = ref('')
@@ -21,8 +50,10 @@ const onSubmit = async () => {
   }
   loading.value = true
   try {
+    const target = voltar()
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    await login(email.value, password.value, redirect)
+    await login(email.value, password.value, target ? '' : redirect)
+    if (target) window.location.replace(target)
   } catch (e) {
     if (e instanceof FetchError) {
       error.value = e.data?.detail || 'Erro ao entrar'
@@ -64,7 +95,12 @@ const onSubmit = async () => {
         </div>
       </Transition>
 
-      <form class="space-y-4" @submit.prevent="onSubmit">
+      <div v-if="returning" class="flex items-center gap-3 text-sm text-neutral-400 py-6">
+        <span class="h-4 w-4 rounded-full border-2 border-orange-500 border-t-transparent animate-spin" />
+        Voltando para o app…
+      </div>
+
+      <form v-else class="space-y-4" @submit.prevent="onSubmit">
         <AppInput
           v-model="email"
           type="email"

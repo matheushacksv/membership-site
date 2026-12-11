@@ -23,7 +23,9 @@ export default defineNuxtRouteMiddleware((to) => {
     return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
   }
 
-  if (isAuthenticated && AUTH_ENTRY_ROUTES.has(to.path)) {
+  // /login?voltar=<url>: vindo de um app (/apps/...). Logado, a página de login renova a
+  // sessão e devolve pro app, então não pode ser jogado pra home aqui.
+  if (isAuthenticated && AUTH_ENTRY_ROUTES.has(to.path) && !to.query.voltar) {
     return navigateTo('/')
   }
 })
