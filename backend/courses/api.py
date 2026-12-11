@@ -23,6 +23,7 @@ from ninja.files import UploadedFile
 from ninja_jwt.tokens import RefreshToken
 
 from core.utils.errors import Error
+from core.utils.images import to_webp
 from core.utils.permissions import staff_required
 from webapps.models import WebApp
 from enrollments.models import CourseEnrollment, LessonProgress
@@ -748,11 +749,14 @@ def upload_course_image(request, course_id: int, file: UploadedFile):
     if not file.name:
         return Status(400, Error(detail='Name is required'))
 
-    ext = Path(file.name).suffix.lower()
-    new_name = f'{uuid.uuid4().hex}{ext}'
+    try:
+        webp = to_webp(file, max_width=1280)
+    except ValueError as e:
+        return Status(400, Error(detail=str(e)))
+    new_name = f'{uuid.uuid4().hex}.webp'
     if course.image:
         course.image.delete(save=False)
-    course.image.save(new_name, file, save=True)
+    course.image.save(new_name, webp, save=True)
     return Status(200, course)
 
 
@@ -1317,10 +1321,13 @@ def create_banner(request, file: UploadedFile, title: str = Form(...), url: str 
     if not file.name:
         return Status(400, Error(detail='Nome ausente'))
 
-    ext = Path(file.name).suffix.lower()
-    new_name = f'{uuid.uuid4().hex}{ext}'
+    try:
+        webp = to_webp(file, max_width=1920)
+    except ValueError as e:
+        return Status(400, Error(detail=str(e)))
+    new_name = f'{uuid.uuid4().hex}.webp'
     banner = Banner(title=title, url=url, is_active=is_active)
-    banner.image.save(new_name, file, save=True)
+    banner.image.save(new_name, webp, save=True)
     return Status(201, banner)
 
 

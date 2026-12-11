@@ -2,7 +2,6 @@ import logging
 import secrets
 import uuid
 from datetime import timedelta
-from pathlib import Path
 from typing import cast
 from urllib.parse import quote
 
@@ -22,6 +21,7 @@ from ninja.files import UploadedFile
 from ninja_jwt.tokens import RefreshToken
 
 from core.utils.errors import Error
+from core.utils.images import to_webp
 from core.utils.permissions import staff_required
 from courses.models import Course
 from enrollments.models import CourseEnrollment
@@ -264,13 +264,16 @@ def upload_avatar(request, file: UploadedFile):
     if not file.name:
         return Status(400, Error(detail='Missing filename'))
 
-    ext = Path(file.name).suffix.lower()
-    new_name = f'{uuid.uuid4().hex}{ext}'
+    try:
+        webp = to_webp(file, max_width=512)
+    except ValueError as e:
+        return Status(400, Error(detail=str(e)))
+    new_name = f'{uuid.uuid4().hex}.webp'
 
     if user.avatar:
         user.avatar.delete(save=False)
 
-    user.avatar.save(new_name, file, save=True)
+    user.avatar.save(new_name, webp, save=True)
     return Status(200, user)
 
 

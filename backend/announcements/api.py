@@ -1,6 +1,6 @@
 import uuid
-from pathlib import Path
 
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -9,6 +9,7 @@ from ninja import File, Form, Router, Status
 from ninja.files import UploadedFile
 
 from core.utils.errors import Error
+from core.utils.images import to_webp
 from core.utils.permissions import staff_required
 
 from .models import Announcement
@@ -19,15 +20,15 @@ router = Router(tags=['Announcements'])
 _ALLOWED_IMAGE_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
 
 
-def _clean_image(file: UploadedFile) -> str:
-    """Valida a imagem do informativo e devolve um nome uuid. Levanta ValueError com msg pronta."""
+def _clean_image(file: UploadedFile) -> tuple[str, ContentFile]:
+    """Valida a imagem do informativo e devolve (nome uuid .webp, conteúdo WebP). Levanta ValueError com msg pronta."""
     if file.size is None or file.size > 5 * 1024 * 1024:
         raise ValueError('Imagem muito grande (máx 5MB)')
     if file.content_type not in _ALLOWED_IMAGE_TYPES:
         raise ValueError('Tipo inválido: jpg, png ou webp')
     if not file.name:
         raise ValueError('Arquivo sem nome')
-    return f'{uuid.uuid4().hex}{Path(file.name).suffix.lower()}'
+    return f'{uuid.uuid4().hex}.webp', to_webp(file, max_width=1600)
 
 
 # * -------------------------------------------- * #
@@ -72,10 +73,10 @@ def admin_upload_image(request, file: UploadedFile = File(...)):
     """Upload de imagem inline do editor rico → devolve {url} pública pra embutir no corpo."""
     staff_required(request)
     try:
-        name = _clean_image(file)
+        name, webp = _clean_image(file)
     except ValueError as e:
         return Status(400, Error(detail=str(e)))
-    path = default_storage.save(f'announcements/{name}', file)
+    path = default_storage.save(f'announcements/{name}', webp)
     return {'url': default_storage.url(path)}
 
 
@@ -94,10 +95,10 @@ def admin_create(
         return Status(400, Error(detail='Título e texto são obrigatórios'))
     if kind not in Announcement.Kind.values:
         return Status(400, Error(detail='Tipo inválido'))
-    new_name = None
+    new_name = webp = None
     if file:
         try:
-            new_name = _clean_image(file)
+            new_name, webp = _clean_image(file)
         except ValueError as e:
             return Status(400, Error(detail=str(e)))
     ann = Announcement(title=title, body=body, kind=kind, is_published=is_published)
@@ -105,7 +106,7 @@ def admin_create(
         ann.published_at = timezone.now()
     ann.save()
     if file:
-        ann.image.save(new_name, file, save=True)
+        ann.image.save(new_name, webp, save=True)
     return Status(201, ann)
 
 
@@ -128,10 +129,10 @@ def admin_update(
         return Status(400, Error(detail='Título e texto são obrigatórios'))
     if kind not in Announcement.Kind.values:
         return Status(400, Error(detail='Tipo inválido'))
-    new_name = None
+    new_name = webp = None
     if file:
         try:
-            new_name = _clean_image(file)
+            new_name, webp = _clean_image(file)
         except ValueError as e:
             return Status(400, Error(detail=str(e)))
 
@@ -142,7 +143,7 @@ def admin_update(
         ann.published_at = timezone.now()
     ann.is_published = is_published
     if file:
-        ann.image.save(new_name, file, save=False)
+        ann.image.save(new_name, webp, save=False)
     elif remove_image and ann.image:
         ann.image.delete(save=False)
     ann.save()

@@ -1,15 +1,21 @@
+import io
 import urllib.error
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.test import TestCase, override_settings
 from django.utils import timezone
+from PIL import Image
 
 from enrollments.models import CourseEnrollment, LessonProgress
 
 from .api import (
+    create_banner,
+    upload_course_image,
     QUIZ_TIMEOUT_GRACE,
     _assert_enrolled_or_403,
     _quiz_result,
@@ -33,7 +39,7 @@ from .api import (
     test_quiz_webhook,
 )
 from .helpers import _module_locked
-from .models import Course, Lesson, LessonAttachment, LessonComment, Module, QuizAttempt
+from .models import Banner, Course, Lesson, LessonAttachment, LessonComment, Module, QuizAttempt
 from .schemas import CommentIn, CommentUpdateIn, CopyModuleIn, FreeSignupIn, LinkAttachmentIn, QuizSubmitIn, WebhookTestIn
 from .tasks import _quiz_webhook_payload, _sample_quiz_payload, check_quiz_webhook, finalize_quiz_timeout
 
@@ -709,3 +715,95 @@ class LessonWebAppTests(TestCase):
         res = copy_module(self.staff, self.module.id, CopyModuleIn(course_id=other.id))
         new = Module.objects.get(id=res.value.id).lessons.get()
         self.assertEqual((new.webapp_id, new.webapp_hash), (src.webapp_id, 'h'))
+
+
+MEM_STORAGE = {
+    'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'},
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+}
+
+
+def _png_upload(w, h, name='x.png'):
+    buf = io.BytesIO()
+    Image.new('RGB', (w, h), (10, 120, 200)).save(buf, format='PNG')
+    return SimpleUploadedFile(name, buf.getvalue(), content_type='image/png')
+
+
+@override_settings(STORAGES=MEM_STORAGE)
+class ImageWebpUploadTests(TestCase):
+    def setUp(self):
+        U = get_user_model()
+        self.staff = SimpleNamespace(auth=U.objects.create_user(email='s@x.com', password='x', name='S', is_staff=True))
+        self.course = Course.objects.create(name='C', category=Course.Category.SALES)
+
+    def _assert_webp(self, field, max_width):
+        self.assertTrue(field.name.endswith('.webp'))
+        with field.open('rb') as f:
+            img = Image.open(f)
+            self.assertEqual(img.format, 'WEBP')
+            self.assertLessEqual(img.width, max_width)
+            return img.width
+
+    def test_course_image_vira_webp_e_reduz(self):
+        res = upload_course_image(self.staff, self.course.id, _png_upload(2000, 1000))
+        self.assertEqual(res.status_code if hasattr(res, 'status_code') else 200, 200)
+        self.course.refresh_from_db()
+        self.assertEqual(self._assert_webp(self.course.image, 1280), 1280)
+
+    def test_course_image_pequena_nao_amplia(self):
+        upload_course_image(self.staff, self.course.id, _png_upload(300, 200))
+        self.course.refresh_from_db()
+        self.assertEqual(self._assert_webp(self.course.image, 1280), 300)
+
+    def test_course_image_invalida_400(self):
+        bad = SimpleUploadedFile('x.png', b'nao e imagem', content_type='image/png')
+        self.assertEqual(upload_course_image(self.staff, self.course.id, bad).status_code, 400)
+
+    def test_banner_vira_webp_e_reduz(self):
+        res = create_banner(self.staff, _png_upload(3000, 600), title='B', url='https://x.com', is_active=True)
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(self._assert_webp(Banner.objects.get().image, 1920), 1920)
+
+    def test_banner_invalido_400(self):
+        bad = SimpleUploadedFile('x.png', b'lixo', content_type='image/png')
+        self.assertEqual(create_banner(self.staff, bad, title='B', url='https://x.com', is_active=True).status_code, 400)
+        self.assertFalse(Banner.objects.exists())
+
+
+@override_settings(STORAGES=MEM_STORAGE)
+class ConvertImagesWebpCommandTests(TestCase):
+    def setUp(self):
+        # PNG com ruído: comprime mal em PNG, bem em WebP; e tamanho grande p/ forçar redução
+        import os
+
+        raw = os.urandom(1600 * 900 * 3)
+        buf = io.BytesIO()
+        Image.frombytes('RGB', (1600, 900), raw).save(buf, format='PNG')
+        self.png = buf.getvalue()
+        self.course = Course.objects.create(name='C', category=Course.Category.SALES)
+        self.course.image.save('velha.png', SimpleUploadedFile('velha.png', self.png, content_type='image/png'), save=True)
+        self.old_name = self.course.image.name
+
+    def test_dry_run_nao_escreve(self):
+        out = io.StringIO()
+        call_command('convert_images_webp', '--dry-run', '--model', 'course', stdout=out)
+        self.course.refresh_from_db()
+        self.assertEqual(self.course.image.name, self.old_name)
+        self.assertTrue(self.course.image.storage.exists(self.old_name))
+        self.assertIn('dry-run', out.getvalue())
+
+    def test_run_converte_e_apaga_antigo(self):
+        call_command('convert_images_webp', '--model', 'course', stdout=io.StringIO())
+        self.course.refresh_from_db()
+        self.assertTrue(self.course.image.name.endswith('.webp'))
+        self.assertFalse(self.course.image.storage.exists(self.old_name))
+        with self.course.image.open('rb') as f:
+            self.assertLessEqual(Image.open(f).width, 1280)
+
+    def test_segunda_execucao_e_idempotente(self):
+        call_command('convert_images_webp', '--model', 'course', stdout=io.StringIO())
+        self.course.refresh_from_db()
+        name = self.course.image.name
+        call_command('convert_images_webp', '--model', 'course', stdout=io.StringIO())
+        self.course.refresh_from_db()
+        self.assertEqual(self.course.image.name, name)

@@ -146,6 +146,8 @@ STORAGES = {
             'default_acl': 'public-read',
             'querystring_auth': False,
             'file_overwrite': False,
+            # Nomes são uuid únicos (nunca sobrescritos): o browser pode cachear pra sempre.
+            'object_parameters': {'CacheControl': 'public, max-age=31536000, immutable'},
         },
     },
     'staticfiles': {

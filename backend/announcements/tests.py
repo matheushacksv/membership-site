@@ -1,3 +1,4 @@
+import io
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -6,6 +7,7 @@ from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from PIL import Image
 
 from .api import (
     admin_create,
@@ -16,6 +18,12 @@ from .api import (
 )
 from .models import Announcement
 from .tasks import broadcast_email
+
+def _png_bytes(w, h):
+    buf = io.BytesIO()
+    Image.new('RGB', (w, h), (200, 30, 30)).save(buf, format='PNG')
+    return buf.getvalue()
+
 
 # Uploads em memória: nunca toca o MinIO nos testes.
 MEM_STORAGE = {
@@ -53,9 +61,17 @@ class AnnouncementFlowTests(TestCase):
         self.assertEqual(admin_create(self._req(self.staff), title='x', body='y', kind='zzz').status_code, 400)
 
     def test_create_com_imagem(self):
-        img = SimpleUploadedFile('capa.png', b'\x89PNG\r\n', content_type='image/png')
+        img = SimpleUploadedFile('capa.png', _png_bytes(2400, 800), content_type='image/png')
         ann = self._new(published=True, file=img)
-        self.assertTrue(ann.image.name.endswith('.png'))
+        self.assertTrue(ann.image.name.endswith('.webp'))
+        with ann.image.open('rb') as f:
+            out = Image.open(f)
+            self.assertEqual(out.format, 'WEBP')
+            self.assertEqual(out.width, 1600)
+
+    def test_create_imagem_corrompida_400(self):
+        bad = SimpleUploadedFile('capa.png', b'\x89PNG\r\n', content_type='image/png')
+        self.assertEqual(admin_create(self._req(self.staff), title='t', body='b', file=bad).status_code, 400)
 
     def test_create_imagem_tipo_invalido_400(self):
         bad = SimpleUploadedFile('x.gif', b'GIF89a', content_type='image/gif')

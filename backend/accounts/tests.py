@@ -1,9 +1,12 @@
+import io
 from unittest import mock
 from urllib.parse import unquote
 
 from django.contrib.auth import get_user_model
 from django.core import mail, signing
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from PIL import Image
 from ninja_jwt.tokens import AccessToken, RefreshToken
 
 from accounts.api import MAGIC_LINK_SALT
@@ -170,3 +173,29 @@ class DeleteUserTests(TestCase):
     def test_missing_user_404(self):
         res = self._delete(999999, self._staff_headers())
         self.assertEqual(res.status_code, 404)
+
+
+@override_settings(STORAGES={
+    'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'},
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+})
+class AvatarWebpTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(email='a@test.com', password='x', name='A')
+        self.headers = {'HTTP_AUTHORIZATION': f'Bearer {AccessToken.for_user(self.user)}'}
+
+    def _upload(self, content, name='a.png', ctype='image/png'):
+        return self.client.post('/api/auth/me/avatar', {'file': SimpleUploadedFile(name, content, content_type=ctype)}, **self.headers)
+
+    def test_avatar_vira_webp_512(self):
+        buf = io.BytesIO()
+        Image.new('RGB', (1500, 1000), (0, 100, 0)).save(buf, format='PNG')
+        self.assertEqual(self._upload(buf.getvalue()).status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.avatar.name.endswith('.webp'))
+        with self.user.avatar.open('rb') as f:
+            img = Image.open(f)
+            self.assertEqual((img.format, img.width), ('WEBP', 512))
+
+    def test_avatar_bytes_invalidos_400(self):
+        self.assertEqual(self._upload(b'isto nao e png').status_code, 400)
