@@ -21,10 +21,11 @@ const voltar = () => {
 }
 const returning = ref(false)
 onMounted(async () => {
-  // Dentro do iframe da aula o login ficaria espremido: sobe pra janela inteira.
+  // Dentro do iframe da aula o login ficaria espremido: sobe pra janela inteira e, depois
+  // do login, volta pra AULA (a página de cima), não pro app em tela cheia.
   try {
     if (window.top && window.top !== window.self) {
-      window.top.location.href = window.location.href
+      window.top.location.href = '/login?voltar=' + encodeURIComponent(window.top.location.href)
       return
     }
   } catch { /* top de outra origem: segue normal */ }

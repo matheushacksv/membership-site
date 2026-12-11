@@ -28,12 +28,18 @@ const attach = () => {
   stop()
   try {
     const doc = frame.value?.contentDocument
-    if (!doc?.documentElement) throw new Error('sem acesso')
-    const root = doc.documentElement
-    const fit = () => { height.value = Math.max(root.scrollHeight, 200) }
+    const body = doc?.body
+    if (!body) throw new Error('sem acesso')
+    // Mede o <body>, não o <html>: o scrollHeight do <html> nunca é menor que a altura
+    // do próprio iframe, então a altura só cresceria e nunca voltaria a diminuir.
+    const fit = () => {
+      const cs = doc.defaultView?.getComputedStyle(body)
+      const margins = cs ? parseFloat(cs.marginTop) + parseFloat(cs.marginBottom) : 0
+      height.value = Math.max(Math.ceil(body.getBoundingClientRect().height + margins), 200)
+    }
     fit()
     observer = new ResizeObserver(fit)
-    observer.observe(root)
+    observer.observe(body)
   } catch {
     height.value = null // origem diferente (dev com portas distintas)
   }
@@ -43,6 +49,17 @@ const onLoad = () => {
   loaded.value = true
   attach()
 }
+
+// O iframe vem do SSR e pode terminar de carregar antes da hidratação ligar o @load:
+// nesse caso o evento já passou e o loader ficaria girando pra sempre.
+onMounted(() => {
+  try {
+    const doc = frame.value?.contentDocument
+    if (doc?.readyState === 'complete' && doc.location.href !== 'about:blank') onLoad()
+  } catch {
+    onLoad() // origem diferente: não dá pra saber, assume carregado (o @load ainda religa)
+  }
+})
 
 onBeforeUnmount(stop)
 </script>
